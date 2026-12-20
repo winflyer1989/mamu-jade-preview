@@ -1029,12 +1029,52 @@ const btn=(a,label,cls='',attrs='')=>'<button type="button" class="'+cls+'" data
 const row=(l,v,c=col(v))=>'<div class="row">'+l+val(v,c)+'</div>';
 const box=s=>'<div class="box">'+s+'</div>',note=s=>'<div class="more">'+s+'</div>';
 const flex=(a,b)=>'<div class="flex">'+a+b+'</div>';
-const action=(key,label,value,info)=>{const share=null;return btn('x'+key,'<span>'+label+'</span>'+(share?'<small>'+num(share)+'</small>':'')+val(value)+(share?'':'<span>'+(focus===key?'−':'›')+'</span>'),share?'split':'row','aria-expanded="'+(focus===key)+'"')+(focus===key?note(info):'')};
+const action=(key,label,value,info)=>{const share=null;return btn('x'+key,'<span>'+label+'</span>'+(share?'<small>'+num(share)+'</small>':'')+val(value)+(share?'':'<span>'+(categoryFocus===key?'−':'›')+'</span>'),share?'split':'row','aria-expanded="'+(categoryFocus===key)+'"')+(categoryFocus===key?note(info):'')};
 const nav=(names,key,selected)=>names.map((v,i)=>btn(key+i,v,'','aria-pressed="'+(selected===i)+'"')).join('');
-function draw(){document.getElementById("bcg-page")?.remove();document.documentElement.lang=en?"en":"ru";
+let categoryFocus='';
+// A heading can move when another row above it closes. Correct the displacement
+// in the same layout pass. The browser clamps at the real end of the document.
+function holdHeading(node, edit) {
+ const y=node.getBoundingClientRect().top;
+ const next=edit();
+ if(!next?.isConnected)return;
+ if(next!==node)next.focus({preventScroll:true});
+ const dy=next.getBoundingClientRect().top-y;
+ if(Math.abs(dy)>0.5)window.scrollBy({top:dy,behavior:'instant'});
+}
+function expandBand(button, open) {
+ const body=button?.nextElementSibling;
+ if(!body?.classList.contains('body'))return;
+ const id=Number(button.dataset.act.slice(1));
+ if(open)closed.delete(id);else closed.add(id);
+ button.setAttribute('aria-expanded',String(open));
+ body.hidden=!open;
+}
+function jump(){
+ if(closed.has(0))expandBand(r.querySelector('[data-act="s0"]'),true);
+ const panel=r.querySelector('[data-j-fold=fin-checks]');
+ if(!panel)return;
+ panel.open=true;
+ panel.scrollIntoView({block:'start'});
+ panel.firstElementChild.focus({preventScroll:true});
+}
+function bindCheckLink(){
+ const go=r.querySelector('[data-act="s8"]')?.closest('.band').querySelector('.body>.more:last-child');
+ if(!go)return;
+ go.setAttribute('role','button');go.tabIndex=0;go.dataset.jCheckLink='';
+ go.onclick=jump;
+ go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jump()}};
+}
+function redrawAt(button,selector){
+ holdHeading(button,()=>{
+   draw(button);
+   return r.querySelector(selector);
+ });
+}
+function draw(changed){if(!changed)document.getElementById("bcg-page")?.remove();document.documentElement.lang=en?"en":"ru";
 r.lang=en?'en':'ru';
 const titles=en?['Finance','Operations','Month to date','Period comparison','Revenue drivers','Category sales','Key signal']:['Финансы','Операционные показатели','Динамика месяца','Сравнение периода','Что изменило выручку','Продажи по категориям','Ключевой сигнал'];
-const band=(i,body)=>'<div class="band '+(i%2===0&&i!==6?'tint':'')+'">'+btn('s'+i,titles[i]+'<i></i>','title','aria-expanded="'+!closed.has(i)+'"')+(closed.has(i)?'':'<div class="body">'+body+'</div>')+'</div>';
+const band=(i,body)=>'<div class="band '+(i%2===0&&i!==6?'tint':'')+'">'+btn('s'+i,titles[i]+'<i></i>','title','aria-expanded="'+!closed.has(i)+'"')+'<div class="body"'+(closed.has(i)?' hidden':'')+'>'+body+'</div>'+'</div>';
 const top=flex('<div class="brand">MAMU <span>Analytics</span></div>','<div class="langs">'+nav(['RU','EN'],'l',+en).replace('</button>','</button>│')+'</div>')+'<nav>'+nav(en?['Metrics','Research','Reports']:['Показатели','Исследования','Отчёты'],'t',tab)+'</nav>';
 const period='<div class="period">'+nav(en?['Day','Week','MTD','MoM']:['День','Неделя','MTD','MoM'],'p',p)+'</div>';
 const labels=en?['All checks','Avg · all checks','Items per check','Average item price']:['Все чеки','Средний чек','Позиций на чек','Средняя стоимость позиции'];
@@ -1296,7 +1336,7 @@ const codes=['food','bar','hook','other'];
 const negative=parts.filter(x=>x.d<0),loss=-negative.reduce((s,x)=>s+x.d,0);
 const composition=loss>0?'<div class="call4">'+t('Снижение по категориям','Declines by category')+' · '+mil(loss)+'</div><div style="display:flex;gap:2px;overflow:hidden;border-radius:5px;margin:10px 0">'+negative.map((a,i)=>'<span style="height:8px;background:#ff9b94;opacity:'+(1-i*.14)+';flex:'+a.d*-1+'"></span>').join('')+'</div>'+note(negative.map(a=>a.name+' '+num((100*-a.d/loss).toFixed(1).replace('.',','))+'%').join(' · ')):'';
 const categoryList=parts.map(({i,name,v,b,d})=>{
- const open=focus===codes[i];
+ const open=categoryFocus===codes[i];
  const label='<span class="catName">'+name+'</span><b class="catValue">'+dec(v/1e6)+'</b><span class="catDiff '+col(change(d))+'">'+sign(d)+dec(Math.abs(d)/1e6)+'</span><span class="catIcon" aria-hidden="true">'+(open?'−':'+')+'</span>';
  const detail=box(row(t('Выручка · IDR','Revenue · IDR'),cash(v))+row(baseline,cash(b))+row(t('Изменение','Change'),delta(v,b))+row(t('Доля в выручке','Revenue share'),dec(v/now[0]*100)+'%')+categoryBreakdown(i));
  return btn('x'+codes[i],label,'catSeven','aria-expanded="'+String(open)+'"')+(open?detail:'');
@@ -1323,6 +1363,40 @@ const signalBlock=band(6,context+'<div class="box sig">'+signalCategory+note(cat
 const analysis=factorBlock+categories+signalBlock;
 const signals=s.f?categories+signalBlock:band(5,unavailable+groups.map((g,i)=>row(g,mil(catNow[i]))).join(''))+band(6,unavailable);
 const factors=s.f?factorBlock:band(4,unavailable+btn('fallback',t('Все позиции BCG','All BCG items'),'pill'));
+// Only edit the affected region. Keep the original financial registers, lazy
+// details, BCG cards and their event handlers mounted, including when hidden.
+function addCheckShortcut(){
+ if(!tab&&hasDetails&&(focus==='k1'||focus==='k0'))
+  ja(r.querySelector('header'),t('Все закрытые','All closed')+' '+now[1]+' · '+t('с оплатой','paid')+' '+now[7]+' · '+t('Финансы → Чеки и оплата','Finance → Checks and payments'),jump,{class:'pill','data-j-check-link':''});
+}
+if(changed){
+ const region=changed.closest('.band');
+ if(!region){
+   r.querySelector('header').innerHTML=top+content+(tab?'':metricTree);
+   addCheckShortcut();
+   return;
+ }
+ const id=region.firstElementChild.dataset.act;
+ const fragment=document.createElement('template');
+ fragment.innerHTML=id==='s5'?categories:id==='s8'?comparison:main;
+ const replacement=fragment.content.querySelector('[data-act="'+id+'"] + .body');
+ if(!replacement)throw Error('Missing Jade section');
+ const body=region.querySelector(':scope > .body');
+ if(changed.matches('[data-slider]')){
+   // Keep the thumb, its parents, and any active touch in place.
+   const sync=(current,fresh)=>{
+     const next=[...fresh.children];
+     for(const [i,node] of [...current.children].entries()){
+       if(node===changed)continue;
+       if(node.contains(changed))sync(node,next[i]);
+       else node.replaceWith(next[i]);
+     }
+   };
+   sync(body,replacement);
+ }else body.replaceChildren(...replacement.childNodes);
+ if(id==='s8')bindCheckLink();
+ return;
+}
 if(tab===2)content+=btn('t0',t('Открыть сводку','Open summary')+' · '+heading,'pill');
 else if(tab===1)rest=factors+signals;
 else {content+=metricTree;rest=factors+main+signals+financePanel()}
@@ -1469,18 +1543,20 @@ buttons.forEach(button=>button.addEventListener('click',()=>{
       jdistribution(box,name,s.cur[k],s.previous.map(x=>x[k]),now[1],k);
  }
 }));
-el.querySelectorAll('.main9').forEach(d=>d.addEventListener('toggle',()=>{if(d.open&&!ledger)el.querySelectorAll('.main9').forEach(o=>{if(o!==d)o.open=false})}));
+const accordions=el.querySelectorAll('.main9');
+accordions.forEach(d=>d.addEventListener('toggle',()=>{
+ if(!d.open||ledger)return;
+ const title=d.querySelector(':scope > summary');
+ holdHeading(title,()=>{
+   for(const other of accordions)if(other!==d&&other.open)other.open=false;
+   return title;
+ });
+}));
 })();
 
 const finance=r.querySelector('.finance11');
 const mainKeys=['gross','cost','checks','discounts','zero'];
-const jump=()=>{
- if(closed.delete(0))draw();
- const panel=r.querySelector('[data-j-fold=fin-checks]');
- if(panel){panel.open=true;panel.scrollIntoView({block:'start'});panel.firstElementChild.focus({preventScroll:true})}
-};
-const go=r.querySelector('[data-act="s8"]')?.closest('.band').querySelector('.body>.more:last-child');
-if(go){go.setAttribute('role','button');go.tabIndex=0;go.dataset.jCheckLink='';go.onclick=jump;go.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();jump()}}}
+bindCheckLink();
 if(finance){
  const panels=[...finance.querySelectorAll(':scope>details')];
  panels.forEach((d,i)=>d.dataset.jFold='fin-'+mainKeys[i]);
@@ -1499,7 +1575,7 @@ if(finance){
        panels[index].querySelector('.f-content').append(node);
     }else finance.append(node);
   }
-  if(focus==='k1'||focus==='k0')ja(r.querySelector('header'),t('Все закрытые','All closed')+' '+now[1]+' · '+t('с оплатой','paid')+' '+now[7]+' · '+t('Финансы → Чеки и оплата','Finance → Checks and payments'),jump,{class:'pill','data-j-check-link':''});
+  addCheckShortcut();
  }
 }
 if(!tab&&hasDetails&&original.querySelector('main[lang='+lang+']>details')){
@@ -1513,33 +1589,48 @@ if(tab&&docs){
 
 
 }
-r.onchange=e=>{if(e.target.dataset.slider){monthPick=Number(e.target.value)-1;draw();const slider=r.querySelector('[data-slider]');if(slider)slider.focus({preventScroll:true})}};
+// Touch WebKit can send input without change on a range track tap.
+r.oninput=r.onchange=e=>{
+ if(!e.target.dataset.slider)return;
+ const point=Number(e.target.value)-1;
+ if(point===monthPick)return;
+ monthPick=point;
+ redrawAt(e.target,'[data-slider]');
+};
 r.onclick=e=>{
-const b=e.target.closest('button[data-act]');if(!b||b.disabled)return;
-const a=b.dataset.act,i=Number(a.slice(1));
-if(a==='originals'){archive(tab===1?'research':'operations');return}
-if(a==='fallback')return;
-if(a==='cal'){calendar=!calendar;view=monthIndex(p===1?week:selected)}
-else if(a[0]==='v')view+=i;
-else if(a[0]==='s'){if(closed.has(i))closed.delete(i);else closed.add(i)}
-else if(a[0]==='x')focus=focus===a.slice(1)?'':a.slice(1);
-else if(a[0]==='l'){en=!!i;keepLocale()}
-else if(a[0]==='q')pick=i;
-else if(a[0]==='z')monthPick=i;
-else if(a[0]==='u')expanded=expanded===i?-1:i;
-else{
- calendar=false;focus='';point=4;pick=-1;expanded=-1;monthPick=-1;
- if(a[0]==='t')tab=i;
- if(a[0]==='p')p=i;
- if(a[0]==='n'||a[0]==='b'){
- const change=(old,k=1)=>a[0]==='b'?i:old+k*i;
- if(!p)selected=change(selected);
- if(p===1)week=change(week,7);
- if(p===2)cut=change(cut);
- if(p===3)mon=change(mon);
- }}
-const keep8=/^[xsquz]/.test(a)&&a!=='s4'&&r.querySelectorAll?Array.from(r.querySelectorAll('details.fx8,#mamu-bcg-drill details,.finance11 details'),el=>el.open):[];
-draw();if(keep8.length)r.querySelectorAll('details.fx8,#mamu-bcg-drill details,.finance11 details').forEach((el,j)=>el.open=!!keep8[j]);const next=r.querySelector('[data-act="'+a+'"]');if(next)next.focus({preventScroll:true});
+ const b=e.target.closest('button[data-act]');
+ if(!b||b.disabled)return;
+ const a=b.dataset.act,i=Number(a.slice(1));
+ if(a==='originals'){archive(tab===1?'research':'operations');return}
+ if(a==='fallback')return;
+ if(a==='cal'){calendar=!calendar;view=monthIndex(p===1?week:selected)}
+ else if(a[0]==='v')view+=i;
+ else if(a[0]==='s'){expandBand(b,closed.has(i));return}
+ else if(a[0]==='x'){
+   const key=a.slice(1);
+   if(b.closest('.band'))categoryFocus=categoryFocus===key?'':key;
+   else focus=focus===key?'':key;
+ }
+ else if(a[0]==='l'){en=!!i;keepLocale()}
+ else if(a[0]==='q')pick=i;
+ else if(a[0]==='z')monthPick=i;
+ else if(a[0]==='u')expanded=expanded===i?-1:i;
+ else{
+   calendar=false;focus='';categoryFocus='';point=4;pick=-1;expanded=-1;monthPick=-1;
+   if(a[0]==='t')tab=i;
+   if(a[0]==='p')p=i;
+   if(a[0]==='n'||a[0]==='b'){
+     const change=(old,k=1)=>a[0]==='b'?i:old+k*i;
+     if(!p)selected=change(selected);
+     if(p===1)week=change(week,7);
+     if(p===2)cut=change(cut);
+     if(p===3)mon=change(mon);
+   }
+ }
+ const selector='[data-act="'+a+'"]';
+ if(/^[xquz]/.test(a)){redrawAt(b,selector);return}
+ draw();
+ r.querySelector(selector)?.focus({preventScroll:true});
 };
 draw();
 }
