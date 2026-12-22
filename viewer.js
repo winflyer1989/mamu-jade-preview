@@ -636,6 +636,33 @@ function journal7(p){
  log.classList.add('journal7');
 }
 
+// Closed review. Require a verified scope, per-receipt checks and exact coverage.
+function jadeTax(db,s){
+ const incomplete={state:'incomplete'};
+ if(!s.cur?.complete || !s.current?.length)return incomplete;
+ const keys=s.current.map(jb.iso);
+ if(!keys.every(d=>db.receiptAudit?.[d]))return incomplete;
+ const total={gross:0,service:0,tax:0,lines:0,type1:0,type2:0,serviceTax:0,net:0,gap:0,explained:0,residual:0};
+ let checked=0,mismatches=false;
+ for(const d of keys){
+  const a=db.receiptAudit[d],z=a.totals,r=db.receipts[d]?.[0],idx=db.idx;
+  if(!z||!r||!['verified','mismatch'].includes(a.status)||a.covered!==a.closed||a.closed!==r[idx.closed])return incomplete;
+  for(const key of Object.keys(total)){
+    if(!Number.isSafeInteger(z[key]))return incomplete;
+    total[key]+=z[key];
+  }
+  if(z.gross!==r[idx.gross]||z.service!==r[idx.service]||z.tax!==r[idx.tax]||
+     z.lines!==r[idx.line_sales]||z.lines-z.type1!==r[idx.line_net]||
+     z.net!==z.gross-z.service-z.tax||z.gap!==z.lines-z.type1-z.net||
+     z.explained!==z.type2+z.serviceTax||z.residual!==z.gap-z.explained)return incomplete;
+  if(!['salesError','taxError'].every(k=>Number.isSafeInteger(a.errors?.[k]?.mismatches)))return incomplete;
+  mismatches ||= a.status==='mismatch'||!!a.errors.salesError.mismatches||!!a.errors.taxError.mismatches||z.residual!==0;
+  checked+=a.covered;
+ }
+ if(checked!==s.cur.v.closed||total.gap!==s.cur.v.item_gap)return incomplete;
+ return {state:mismatches?'mismatch':'verified',checked,...total};
+}
+
 function nativeEvidence(p,s,f){
  const a=s.cur.v,b=s.baseline;
  const gross=jdetails(f,jt(p,'Revenue composition','Состав выручки')+' · '+jmoney(p,a.gross)+' IDR','fin-gross');
@@ -649,7 +676,7 @@ function nativeEvidence(p,s,f){
  jr(gross,'p',jt(p,'Net = Gross less tax and service. Payments already reflect discounts.',
    'Net = Gross за вычетом налога и сбора. Скидки уже учтены в оплате.'),{class:'j-muted'});
  const taxEvidence=jdetails(gross,jt(p,'Poster tax reconciliation evidence','Доказательства сверки налогов Poster'),'tax-reconciliation');
- jvalueRow(taxEvidence,jt(p,'Item-level tax reconciliation gap','Разрыв налоговой сверки с товарными строками'),a.item_gap);
+ jvalueRow(taxEvidence,jt(p,'Items less Type 1 minus Net','Строки без Type 1 минус Net'),a.item_gap);
  const margin=jdetails(gross,jt(p,'Margin after Tax, SC and Food Cost','Маржа после налога, сбора и себестоимости'),'net-margin');
  jvalueRow(margin,jt(p,'Margin in this period','Маржа за период'),a.margin);
  if(b){
@@ -666,7 +693,7 @@ function nativeEvidence(p,s,f){
        [jt(p,'Receipt rounding','Округление чеков'),'round'],[jt(p,'Reconstructed net gap','Воспроизведённый разрыв Net'),'net_gap']])jvalueRow(taxEvidence,label,total(k));
     const serviceMatches=native.reduce((acc,e)=>acc+(e.serviceTaxMatches||0),0);
     jrow(taxEvidence,jt(p,'Service tax identity verified per receipt','Формула налога на сервис сверена по чекам'),serviceMatches+' / '+covered);
-    if(serviceMatches===covered&&covered===a.closed){
+    if(serviceMatches===covered&&covered===a.closed&&(!jadeDB.receiptAudit||jadeTax(jadeDB,s).state==='verified')){
      jvalueRow(taxEvidence,jt(p,'Service part of receipt tax','Налоговая доля сервисного сбора'),total('service_tax'));
      jr(taxEvidence,'p',jt(p,'On each matched receipt, the gap equals item tax type 2 plus Service Charge × 10/110. Receipt-level Net follows the approved reporting formula.',
        'По каждому сверённому чеку разрыв равен налогу строк типа 2 плюс сервисный сбор × 10/110. Net по чеку следует утверждённой формуле отчёта.'));
@@ -833,6 +860,11 @@ function joriginals(host,s){
  if(jd.mode==='week')names.push('WEEKLY_'+jb.iso(s.current[0])+'_to_'+jb.iso(s.current.at(-1)));
  for(const k of names){
    const raw=jadeDB.originals[k];if(!raw)continue;
+   const rev=jadeTax(jadeDB,s);
+   if(rev.state!=='incomplete'){
+     const amounts=jt(p,'Reconciliation update. Type 2 tax ','Дополнение к сверке. Налог Type 2 ')+jmoney(p,rev.type2,2)+jt(p,' IDR, tax within SC ',' IDR, налог внутри SC ')+jmoney(p,rev.serviceTax,2)+jt(p,' IDR. Unexplained residual ',' IDR. Необъяснённый остаток ')+jmoney(p,rev.residual,2)+' IDR.';
+     jr(host,'p',amounts+jt(p,' The original report below is unchanged.',' Далее сохранён исходный отчёт без изменений.'),{class:'j-muted','data-tax-note':''});
+   }
    const d=jdetails(host,jt(p,'Original report · ','Оригинал отчёта · ')+k,'original-'+k);
    d.addEventListener('toggle',()=>{
       if(!d.open||d.querySelector('pre'))return;
@@ -1251,6 +1283,90 @@ function financePanel(){
  const amount=n=>n==null?'—':cash(Math.round(n)),percent=(x,y)=>x!=null&&y?dec(x/y*100)+'%':'—';
  const item=(l,v,cls='')=>'<div class="f-row '+cls+'"><span>'+l+'</span><b>'+v+'</b></div>';
  const info=s=>'<p class="f-note">'+s+'</p>';
+ const dated=jadeDB.reportStatus?.[jd.mode];
+ const exactPeriod=Array.isArray(dated?.dates)&&dated.dates.join()===s.current.map(jb.iso).join();
+ const financeStatus=exactPeriod?dated.status:jd.mode==='day'?jadeDB.statuses?.[jb.iso(jd.selected)]?.[3]:null;
+ const review=hasDetails&&financeStatus==='PARTIAL';
+ const fallbackAudit=jadeTax(jadeDB,s);
+ const asIDR=x=>jmoney(r,x,x%100?2:0)+' IDR';
+ const rec=exactPeriod?jadeDB.reconciliation?.[jd.mode]:null;
+ const version=jadeDB.revisions?.[jd.mode==='day'?'DAILY_LATEST.json':'WEEKLY_LATEST.json'];
+ const linked=rec?.schema==='recon/2'&&Array.isArray(rec.dates)&&rec.dates.join()===dated?.dates?.join()&&rec.source_status===financeStatus&&
+    rec.revision===version?.revision&&rec.sha===version?.sha?.slice(0,12)&&rec.groups&&rec.coverage&&Array.isArray(rec.issues)&&Array.isArray(rec.versions);
+ const record=linked?rec:null;
+ const rt=record?.totals;
+ const complete=!!rt&&s.cur.complete&&record.source_status!=='FAILED'&&record.coverage.checked===v.closed&&v.closed>0&&
+   record.coverage.receipts===v.closed&&record.coverage.days===s.current.length&&
+   ['closed','gross','tax','net','service'].every(k=>Number.isSafeInteger(rt[k])&&rt[k]===v[k])&&
+   ['type1','type2','scTax','explained','residual','sales','margin','fc','lines'].every(k=>Number.isSafeInteger(rt[k]));
+ function reportAudit(x){
+   if(!x)return rec?info(t('Нет подтверждённой сверки для этой версии','No confirmed checks for this version')):'';
+   const g=x.groups,c=x.coverage,failed=x.source_status==='FAILED';
+   const pass=complete&&x.deviations&&['GROSS','NET','TAX','CONTROL_GROSS'].every(k=>x.deviations[k]===0)&&g.amounts==='VERIFIED'&&g.tax==='VERIFIED'&&rt.residual===0&&rt.sales+rt.service===rt.gross&&
+      rt.type1+rt.type2+rt.scTax===rt.tax&&rt.scTax*11===rt.service&&rt.net===rt.gross-rt.service-rt.tax&&rt.explained===rt.type2+rt.scTax&&
+      c.spotDays===c.days&&fallbackAudit.state==='verified'&&fallbackAudit.residual===0;
+   const all=pass&&c.independent===c.receipts&&c.profiles===c.days&&g.cost==='VERIFIED'&&g.evidence==='VERIFIED'&&
+      !x.issues.length&&rt.fc===v.fc&&rt.margin===rt.net-rt.fc;
+   const status=failed?'FAILED':x.status==='MISMATCH'?'MISMATCH':x.status==='VERIFIED'&&all?'VERIFIED':'PARTIAL';
+   const amt=failed?'FAILED':pass?'VERIFIED':g.amounts==='MISMATCH'?'MISMATCH':'PARTIAL';
+   const headline=pass?t('Суммы по чекам сошлись','Receipt amounts match'):
+      failed?t('Исходный отчёт не сформирован','Source report failed'):
+      amt==='MISMATCH'?t('Суммы по чекам расходятся','Receipt amounts differ'):t('Сверка сумм неполная','Receipt checks incomplete');
+   const reason=failed?'':status==='MISMATCH'?t('Обнаружены расхождения','Differences detected'):
+     c.independent<c.receipts?t('Нет независимого списка чеков и строк','No independent receipt and item register'):
+     status==='VERIFIED'?t('Обязательные проверки пройдены','Required checks passed'):t('Не все источники подтверждены','Incomplete supporting evidence');
+   const range=x.dates.length===1?x.dates[0]:x.dates[0]+' – '+x.dates.at(-1);
+   const rev=v=>'R'+String(v.revision).padStart(2,'0')+' · '+escape011(v.sha);
+   const signed=n=>jmoney(r,n,n%100?2:0,true);
+   const compare=x.versions.length?'<div data-revisions>'+fold(t('Сравнение ревизий','Revision comparison'),x.versions.length,
+      x.versions.map(q=>'<div data-rev-day="'+escape011(q.date)+'">'+
+       info(escape011(q.date)+' · '+rev(q.before)+' → '+rev(q.after))+
+       item('Δ Net',signed(q.net))+item('Δ FC',signed(q.fc))+item(t('Δ Маржа','Δ Margin'),signed(q.margin))+
+       info('TASK_024_SALES · '+[q.before,q.after].map(a=>'R'+String(a.archiveRevision).padStart(3,'0')+' '+escape011(a.archiveSHA)).join(' → '))+'</div>').join(''))+'</div>':'';
+   const row=(a,b)=>item(a,escape011(b??'PARTIAL'));
+   const notes=x.issues.filter(z=>!['NO_DATED_DICTIONARY','NO_INDEPENDENT_IDS_AND_LINES'].includes(z.code))
+    .map(z=>info(escape011(z.date)+' · '+escape011(z.code))).join('');
+   const details=info(escape011(range)+' · '+(jd.mode==='day'?'Daily':'Weekly')+' '+rev(x))+
+    row(t('Исходный отчёт','Source report'),x.source_status)+row(t('Суммы по чекам','Receipt amounts'),amt)+
+    row(t('Налог по чекам','Receipt tax'),failed?'FAILED':g.tax==='MISMATCH'?'MISMATCH':complete?g.tax:'PARTIAL')+
+    row(t('Проверено чеков','Receipts checked'),c.checked+'/'+c.receipts)+
+    (complete?item(t('Товарных строк','Item lines'),rt.lines)+item(t('Остаток','Residual'),asIDR(rt.residual)):'')+
+    row(t('Выручка с учётом полноты','Revenue and completeness'),g.revenue)+
+    row(t('Полнота источников','Evidence coverage'),g.evidence)+
+    row(t('Независимый состав','Independent item register'),c.independent+'/'+c.receipts)+
+    row(t('Справочники ставок','Dated tax tables'),c.profiles+'/'+c.days)+
+    (x.missingTax?.length?info(t('Нет справочника ставок за ','Tax tables unavailable for ')+x.missingTax.map(d=>'<span style="white-space:nowrap">'+escape011(d)+'</span>').join(', ')):'')+
+    row(t('Себестоимость Poster','Poster cost'),c.cost+'/'+c.receipts+' · '+(g.cost??'PARTIAL'))+
+    row(t('Склад','Inventory'),t('Не подтверждён','Unconfirmed'))+
+    info(t('Для склада нужны остатки на границах периода.','Opening and closing inventories are required.'))+
+    (complete&&x.deviations?fold(t('Суммы отклонений по модулю','Absolute differences'),'IDR',
+       [['GROSS','Gross'],['TAX',t('Налог','Tax')],['NET','Net'],['POSTER_FC','FC Poster'],['MARGIN',t('Маржа','Margin')],['CONTROL_GROSS','getSpotsSales']].map(([k,label])=>item(label,Number.isSafeInteger(x.deviations[k])?asIDR(x.deviations[k]):t('Нет данных','Unknown'))).join('')):'')+
+    (complete?item(t('Маржа · Net − FC','Margin · Net − FC'),asIDR(rt.margin)):'')+compare+
+    info(t('Чеки и строки','Receipts and items')+' · dash.getTransactions. FC · TASK_024_SALES.')+
+    info(t('Сумма и число чеков','Revenue and count')+' · dash.getSpotsSales · '+c.spotDays+'/'+c.days)+notes+
+    info(t('Доставка за ','Delivery for ')+escape011(x.deliveryDay)+' · '+escape011(x.delivery));
+   return '<section data-recon="'+status+'" data-amounts="'+amt+'" style="overflow-wrap:anywhere">'+
+     '<div class="f-row"><strong>'+headline+'</strong></div>'+(reason?info(reason):'')+
+     fold(t('Сверка и источники','Checks and sources'),status,details)+'</section>';
+ }
+ const reportEvidence=reportAudit(record);
+ const audit=complete?{type2:rt.type2,serviceTax:rt.scTax,explained:rt.explained,residual:rt.residual,
+   state:record.groups.tax==='MISMATCH'||rt.residual?'mismatch':record.groups.tax==='VERIFIED'?'verified':'incomplete'}:fallbackAudit;
+
+ const hasGap=hasDetails&&s.cur.complete&&Number.isSafeInteger(v.item_gap);
+ const gapRow=hasGap?item(t('Строки без Type 1 минус Net','Items less Type 1 minus Net'),jmoney(r,v.item_gap,v.item_gap%100?2:0,true)+' IDR'):'';
+ const taxInfo=audit.state==='incomplete'?
+    (hasDetails&&(review||v.item_gap)?info(t('Для сверки не хватает первичных данных. Остаток не определён.','Receipt data incomplete. Residual unavailable.')):''):
+    item(t('Налог Type 2','Type 2 tax'),asIDR(audit.type2))+
+    item(t('Налог внутри SC','Tax within SC'),asIDR(audit.serviceTax))+
+    item(t('Объяснено','Explained amount'),asIDR(audit.explained),'f-subtotal')+
+    item(t('Необъяснённый остаток','Unexplained residual'),asIDR(audit.residual),audit.residual?'neg':'')+
+    info(t('Оба налога уже входят в Tax чека.','Receipt tax already includes both amounts.'))+
+    (audit.state==='mismatch'?info(t('Есть несовпадения по чекам. Требуется сверка.','Receipt mismatches require review.')):'');
+ const reconciliation=rec&&!complete?info(t('Итог сверки недоступен','Reconciliation totals unavailable')):hasDetails?'<div role="group" data-net-audit="'+audit.state+'">'+
+    (review&&!record?info(t('Статус финансового отчёта · PARTIAL','Financial report status · PARTIAL')):'')+
+    ((review||audit.state!=='incomplete'||v.item_gap)?gapRow+taxInfo:'')+'</div>':'';
+
  const breakdown=group(t('Состав выручки','Revenue breakdown'),amount(gross),
   item(t('Полная выручка · Gross','Gross revenue'),amount(gross))+
   item(t('Налог','Tax'),amount(tax))+item(t('Сервисный сбор','Service charge'),amount(sc))+
@@ -1327,7 +1443,7 @@ function financePanel(){
   info(t('Себестоимость уже включена в общую. Пустые чеки показаны отдельно.','Cost is included in the total. Empty checks are counted separately.'))+registry(true));
  const payments=group(t('Чеки и оплата','Checks and payments'),now[1]+t(' чеков',' checks'),
   item(t('Оплаченные','Paid'),now[7])+item(t('Нулевые','Zero'),v.zero)+item(t('Средний оплаченный чек','Average paid check'),amount(cc(v.avg_positive)))+item(t('Средний по всем чекам','Average across all checks'),amount(now[2]))+item(t('Количество позиций','Items'),cash(now[8])));
- return band(0,'<div class="finance11">'+info(heading+' · IDR')+(label('finance')?'<div class="f-demo">'+label('finance')+'</div>':'')+breakdown+costBlock+payments+discounts+zeroBlock+'</div>');
+ return band(0,'<div class="finance11">'+info(heading+' · IDR')+(label('finance')?'<div class="f-demo">'+label('finance')+'</div>':'')+reportEvidence+reconciliation+breakdown+costBlock+payments+discounts+zeroBlock+'</div>');
 }
 
 const parts=groups.map((name,i)=>({name,i,v:catNow[i],b:catPrior[i],d:catNow[i]-catPrior[i]})).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d));
